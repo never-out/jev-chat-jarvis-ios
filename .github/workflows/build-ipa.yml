@@ -1,0 +1,65 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches:
+      - sideload-ipa
+      - master
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build unsigned Release app
+        run: |
+          xcodebuild \
+            -project JevJarvis.xcodeproj \
+            -scheme JevJarvis \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            SYMROOT="$PWD/build" \
+            build
+
+      - name: Package IPAs (preserve App Group entitlements)
+        run: |
+          APP_SRC="build/Release-iphoneos/JevJarvis.app"
+          test -d "$APP_SRC"
+
+          # 1) Free Apple ID + AltStore/SideStore edition (removes JevLive so total is 2 App IDs + AltStore = 3)
+          mkdir -p out_free/Payload
+          cp -R "$APP_SRC" out_free/Payload/
+          rm -rf out_free/Payload/JevJarvis.app/PlugIns/JevLive.appex
+          codesign --force --sign - --entitlements Keyboard/JevKeyboard.entitlements out_free/Payload/JevJarvis.app/PlugIns/JevKeyboard.appex
+          codesign --force --sign - --entitlements App/JevJarvis.entitlements out_free/Payload/JevJarvis.app
+          codesign -d --entitlements :- out_free/Payload/JevJarvis.app
+          codesign -d --entitlements :- out_free/Payload/JevJarvis.app/PlugIns/JevKeyboard.appex
+          (cd out_free && zip -r -9 ../JevJarvis-FreeID-NoLive.ipa Payload)
+
+          # 2) Full edition (includes JevLive broadcast OCR, 3 App IDs)
+          mkdir -p out_full/Payload
+          cp -R "$APP_SRC" out_full/Payload/
+          codesign --force --sign - --entitlements Keyboard/JevKeyboard.entitlements out_full/Payload/JevJarvis.app/PlugIns/JevKeyboard.appex
+          codesign --force --sign - --entitlements Broadcast/JevLive.entitlements out_full/Payload/JevJarvis.app/PlugIns/JevLive.appex
+          codesign --force --sign - --entitlements App/JevJarvis.entitlements out_full/Payload/JevJarvis.app
+          (cd out_full && zip -r -9 ../JevJarvis-Full-WithLive.ipa Payload)
+
+      - name: Upload IPAs
+        uses: actions/upload-artifact@v4
+        with:
+          name: JevJarvis-IPAs
+          path: |
+            JevJarvis-FreeID-NoLive.ipa
+            JevJarvis-Full-WithLive.ipa
